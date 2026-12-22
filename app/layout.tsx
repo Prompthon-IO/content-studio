@@ -1,4 +1,5 @@
 import "./studio.css";
+import "./channels.css";
 export const metadata = {
   title: "Prompthon · Content Studio",
   robots: { index: false, follow: false },

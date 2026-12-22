@@ -24,6 +24,11 @@ export const portion = z
   .strict();
 export const source = z.string().trim().min(1).max(500);
 const url = z.string().url().max(2048);
+export const publicURL = url.refine((s) => {
+  if (!s.startsWith("https://") || !URL.canParse(s)) return false;
+  const parsed = new URL(s);
+  return !parsed.username && !parsed.password;
+});
 export const externalChannels = [
   "微信公众号",
   "视频号",
@@ -34,10 +39,19 @@ export const externalChannels = [
 ] as const;
 export const channels = ["Blog", ...externalChannels] as const;
 export type Channel = (typeof channels)[number];
+// Original keys stay valid so existing plans, versions and receipts keep their identity.
+export type Destination = Channel | `${Channel}:${string}`;
+export const destination = z.union([
+  z.enum(channels),
+  z.templateLiteral([z.enum(channels), ":", z.uuid()]),
+]);
+export function kind(key: Destination): Channel {
+  return key.split(":")[0] as Channel;
+}
 const plan = z
   .object({
     id: z.uuid(),
-    channel: z.enum(channels),
+    channel: destination,
     at: z.iso.datetime().nullable(),
     note: z.string().max(300),
   })
@@ -45,12 +59,11 @@ const plan = z
 export type Plan = z.infer<typeof plan>;
 export const plans = z
   .array(plan)
-  .max(channels.length)
   .refine(
     (items) =>
       new Set(items.map((p) => p.channel)).size === items.length &&
       new Set(items.map((p) => p.id)).size === items.length,
-    "每个渠道只能有一个当前计划",
+    "每个账号只能有一个当前计划",
   );
 export const article = z
   .object({
@@ -109,7 +122,7 @@ export const article = z
 export type Article = z.infer<typeof article>;
 export type Release = {
   planId: string | null;
-  channel: string;
+  channel: Destination;
   url: string;
   version: number;
   created: string;
@@ -152,13 +165,8 @@ export const action = z.discriminatedUnion("type", [
     type: z.literal("receipt"),
     source,
     version: z.number().int().positive(),
-    channel: z.enum(externalChannels),
-    url: url.refine(
-      (s) =>
-        s.startsWith("https://") &&
-        !new URL(s).username &&
-        !new URL(s).password,
-    ),
+    channel: destination.refine((key) => key !== "Blog"),
+    url: publicURL,
   }),
 ]);
 export function blank(locale: Locale) {

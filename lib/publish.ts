@@ -1,3 +1,4 @@
+import { requireEnabled } from "./channel-store";
 import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
@@ -88,6 +89,7 @@ export async function publish(
     (!!process.env.VERCEL && process.env.VERCEL_ENV !== "production")
   )
     throw new Failure(403, "尚未开启官网发布");
+  await requireEnabled(user, "Blog");
   const current = await read(user, source);
   if (
     current.diverged ||

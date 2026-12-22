@@ -1,6 +1,7 @@
 import { Failure, pool, type Person } from "./db";
 import {
   article,
+  kind,
   plans,
   main,
   type Entry,
@@ -111,7 +112,7 @@ export async function sync(
     const {
       rows: [row],
     } = await c.query(
-      "SELECT version,payload=$3::jsonb AND blog_base IS NOT DISTINCT FROM $4::uuid AS same,payload->>'slug' AS slug FROM studio.versions WHERE team=$1 AND source=$2 ORDER BY version DESC LIMIT 1",
+      "SELECT version,payload->'plans' AS plans,payload=$3::jsonb AND blog_base IS NOT DISTINCT FROM $4::uuid AS same,payload->>'slug' AS slug FROM studio.versions WHERE team=$1 AND source=$2 ORDER BY version DESC LIMIT 1",
       [person.team, data.sourceKey, data, latest],
     );
     if (row?.same) {
@@ -120,6 +121,28 @@ export async function sync(
     }
     if ((row?.version ?? 0) !== version || (row && row.slug !== data.slug))
       throw new Failure(409, "团队已有新版本，本机稿已保留，请对照后再同步");
+    const previous = plans.parse(row?.plans ?? []);
+    const additions = data.plans.filter(
+      (p) =>
+        !previous.some((old) => old.id === p.id && old.channel === p.channel),
+    );
+    if (additions.length) {
+      const { rows } = await c.query(
+        `SELECT DISTINCT ON(channel) channel,data->>'enabled' AS enabled FROM studio.channel_settings
+          WHERE team=$1 AND channel=ANY($2::text[]) ORDER BY channel,version DESC`,
+        [person.team, additions.map((p) => p.channel)],
+      );
+      const paused = additions.find(({ channel }) => {
+        const match = rows.find((r) => r.channel === channel);
+        return match ? match.enabled !== "true" : kind(channel) !== channel;
+      });
+      if (paused)
+        throw new Failure(
+          409,
+          kind(paused.channel) +
+            " 账号已暂停或不存在，请取消新增安排或检查渠道管理",
+        );
+    }
     await c.query(
       "INSERT INTO studio.versions(team,source,version,payload,author,blog_base) VALUES($1,$2,$3,$4,$5,$6)",
       [person.team, data.sourceKey, version + 1, data, person.actor, latest],

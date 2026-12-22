@@ -1,3 +1,4 @@
+import { loadProfiles, requireEnabled } from "../../../lib/channel-store";
 import { current, ensureWrite, failure, reply } from "../../../lib/auth";
 import { Failure } from "../../../lib/db";
 import { action } from "../../../lib/model";
@@ -18,18 +19,20 @@ export async function GET(r: Request) {
       if (!s) throw new Failure(404, "找不到官网版本");
       return reply({ data: s.data, latest: s.latest, live: s.live });
     }
-    return reply(
-      id
-        ? await read(user, id)
-        : {
-            user,
-            items: await library(user),
-            release:
-              process.env.STUDIO_ENABLE_RELEASE === "true" &&
-              process.env.NODE_ENV !== "development" &&
-              (!process.env.VERCEL || process.env.VERCEL_ENV === "production"),
-          },
-    );
+    if (id) return reply(await read(user, id));
+    const [items, profiles] = await Promise.all([
+      library(user),
+      loadProfiles(user),
+    ]);
+    return reply({
+      user,
+      items,
+      profiles,
+      release:
+        process.env.STUDIO_ENABLE_RELEASE === "true" &&
+        process.env.NODE_ENV !== "development" &&
+        (!process.env.VERCEL || process.env.VERCEL_ENV === "production"),
+    });
   } catch (e) {
     return failure(e);
   }
@@ -58,6 +61,7 @@ export async function POST(r: Request) {
     if (v.type === "sync")
       return reply({ version: await sync(user, v.data, v.version, v.latest) });
     if (v.type === "receipt") {
+      await requireEnabled(user, v.channel);
       await receipt(user, v.source, v.version, v.channel, v.url, v.url);
       return reply({ ok: true });
     }

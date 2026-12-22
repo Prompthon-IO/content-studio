@@ -1,3 +1,8 @@
+import {
+  loadProfiles,
+  saveProfile,
+  requireEnabled,
+} from "../lib/channel-store";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -66,6 +71,29 @@ test(
     assert.equal(entry.releases[0].planId, a.plans[0].id);
     assert.deepEqual(entry.plans, a.plans);
     assert.equal((await library({ ...user, team: randomUUID() })).length, 0);
+    const initial = (await loadProfiles(user)).X;
+    const paused = {
+      channel: "X" as const,
+      version: 0,
+      data: { ...initial.data, enabled: false, owner: "Sam" },
+    };
+    await saveProfile(user, paused);
+    await assert.rejects(saveProfile(user, paused), { status: 409 });
+    await assert.rejects(saveProfile(user, { ...paused, version: 5 }), {
+      status: 409,
+    });
+    await assert.rejects(requireEnabled(user, "X"), { status: 409 });
+    assert.deepEqual(
+      (await loadProfiles({ ...user, team: randomUUID() })).X,
+      initial,
+    );
+    assert.equal(
+      (await loadProfiles(await member("owner"))).X.data.owner,
+      "Sam",
+    );
+    const another = { ...a, plans: [{ ...a.plans[0], id: randomUUID() }] };
+    await assert.rejects(sync(user, another, 2, null), { status: 409 });
+    assert.equal((await library(user))[0].releases.length, 1);
     const id = randomUUID(),
       rev = randomUUID();
     await db.query(
@@ -81,6 +109,46 @@ test(
     assert.equal(await sync(user, a, 2, rev), 3);
     assert.ok(!(await read(user, source)).diverged);
     assert.equal((await library(user))[0].live, rev);
+    await saveProfile(user, { channel: "X", version: 1, data: initial.data });
+    await requireEnabled(user, "X");
+    const secondary = `X:${randomUUID()}` as const;
+    const two = {
+      ...a,
+      plans: [
+        ...a.plans,
+        { ...a.plans[0], id: randomUUID(), channel: secondary },
+      ],
+    };
+    await assert.rejects(sync(user, two, 3, rev), { status: 409 });
+    await saveProfile(user, {
+      channel: secondary,
+      version: 0,
+      data: { ...initial.data, account: "Other" },
+    });
+    await requireEnabled(user, secondary);
+    await assert.rejects(
+      requireEnabled({ ...user, team: randomUUID() }, secondary),
+      { status: 409 },
+    );
+    assert.equal(await sync(user, two, 3, rev), 4);
+    await receipt(user, source, 4, "X", "first", "https://example.org/first");
+    await receipt(
+      user,
+      source,
+      4,
+      secondary,
+      "second",
+      "https://example.org/second",
+    );
+    const history = (await library(user))[0].releases.filter(
+      (x) => x.version === 4,
+    );
+    assert.equal(history.length, 2);
+    for (const plan of two.plans)
+      assert.equal(
+        history.find((x) => x.channel === plan.channel)?.planId,
+        plan.id,
+      );
     const original = global.fetch;
     try {
       const b = create("ready");

@@ -1,4 +1,11 @@
 "use client";
+import { ChannelInfo } from "./channel-manager";
+import {
+  displayName,
+  accounts,
+  defaults,
+  type Profiles,
+} from "../lib/channels";
 import { useState } from "react";
 import {
   CalendarDays,
@@ -8,9 +15,8 @@ import {
   ChevronRight,
 } from "lucide-react";
 import {
-  channels,
   type Plan,
-  type Channel,
+  type Destination,
   type Entry,
   type Release,
 } from "../lib/model";
@@ -24,19 +30,26 @@ import {
 } from "../lib/planning";
 
 export function Planner({
+  profiles,
+  manage,
   plans,
   history,
   change,
   launch,
   blocked,
 }: {
+  profiles: Profiles;
+  manage: () => void;
   plans: Plan[];
   history: Release[];
   change: (items: Plan[]) => void;
-  launch: (c: Channel) => void;
+  launch: (c: Destination) => void;
   blocked: boolean;
 }) {
   const [error, setError] = useState("");
+  const channels = [
+    ...new Set([...accounts(profiles), ...plans.map((p) => p.channel)]),
+  ];
   function update(id: string, patch: Partial<Plan>) {
     change(plans.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   }
@@ -44,6 +57,9 @@ export function Planner({
     <section className="planner">
       <div className="bar">
         <h2>发布渠道</h2>
+        <button className="planlink" onClick={manage}>
+          渠道管理
+        </button>
         <span className="spacer" />
         <small>
           已选 {plans.length} / {channels.length}
@@ -52,18 +68,24 @@ export function Planner({
       <p>选择一个或多个渠道，按本机时间安排。到点后需手动发布。</p>
       <div className="choices">
         {channels.map((c) => {
+          const cfg = profiles[c]?.data ?? {
+            ...defaults(c).data,
+            enabled: false,
+          };
           const active = plans.some((p) => p.channel === c);
           return (
             <button
               key={c}
+              disabled={!active && !cfg.enabled}
               aria-pressed={active}
               onClick={() => {
-                change(arrange(plans, c, !active));
+                change(arrange(plans, c, !active, cfg));
                 setError("");
               }}
             >
               {active ? <Check /> : <Plus />}
-              {c}
+              {displayName(c, profiles)}
+              {!cfg.enabled ? " · 已暂停" : ""}
             </button>
           );
         })}
@@ -77,17 +99,25 @@ export function Planner({
       </div>
       {error && <p role="alert">{error}</p>}
       {plans.map((p) => {
+        const cfg = profiles[p.channel]?.data ?? {
+          ...defaults(p.channel).data,
+          enabled: false,
+        };
         const published = completed(p, history);
         return (
           <section className="slot" key={p.id}>
             <div className="bar">
-              <b>{p.channel}</b>
+              <b>{displayName(p.channel, profiles)}</b>
               <small className="chip">
                 {published ? "已发布" : p.at ? "已排期" : "待定时间"}
               </small>
               <span className="spacer" />
-              {published ? (
-                <button onClick={() => change(arrange(plans, p.channel, true))}>
+              {!cfg.enabled ? (
+                <small>已暂停</small>
+              ) : published ? (
+                <button
+                  onClick={() => change(arrange(plans, p.channel, true, cfg))}
+                >
                   再次安排
                 </button>
               ) : (
@@ -97,6 +127,7 @@ export function Planner({
                 </button>
               )}
             </div>
+            <ChannelInfo id={p.channel} profile={profiles[p.channel]} />
             {published ? (
               <a href={published.url} target="_blank" rel="noreferrer">
                 查看发布记录 · v{published.version} <ArrowUpRight size={14} />
@@ -107,7 +138,7 @@ export function Planner({
                   计划时间
                   <input
                     type="datetime-local"
-                    aria-label={p.channel + "计划时间"}
+                    aria-label={displayName(p.channel, profiles) + "计划时间"}
                     min="2000-01-01T00:00"
                     max="9999-12-31T23:59"
                     value={localInput(p.at)}
@@ -124,7 +155,7 @@ export function Planner({
                 <label>
                   渠道备注
                   <input
-                    aria-label={p.channel + "备注"}
+                    aria-label={displayName(p.channel, profiles) + "备注"}
                     placeholder="例如，负责人或配图要求"
                     maxLength={300}
                     value={p.note}
@@ -147,8 +178,8 @@ export function Planner({
               target="_blank"
               rel="noreferrer"
             >
-              {r.channel} · v{r.version} · {when(r.created)}{" "}
-              <ArrowUpRight size={14} />
+              {displayName(r.channel, profiles)} · v{r.version} ·{" "}
+              {when(r.created)} <ArrowUpRight size={14} />
             </a>
           ))}
         </>
@@ -158,9 +189,11 @@ export function Planner({
 }
 
 export function Queue({
+  profiles,
   items,
   choose,
 }: {
+  profiles: Profiles;
   items: Entry[];
   choose: (id: string, tab: string) => void;
 }) {
@@ -190,7 +223,10 @@ export function Queue({
           key={entry.source + plan.id}
           onClick={() => choose(entry.source, "渠道安排")}
         >
-          <span className="chip">{plan.channel}</span>
+          <span className="chip">
+            {displayName(plan.channel, profiles)}
+            {profiles[plan.channel]?.data.enabled ? "" : " · 已暂停"}
+          </span>
           <span>
             <strong>{entry.title || "无标题草稿"}</strong>
             <small>
@@ -218,7 +254,9 @@ export function Queue({
             <small>
               {when(t.updated)} ·{" "}
               {t.plans.length
-                ? t.plans.map((p) => p.channel).join("、")
+                ? t.plans
+                    .map((p) => displayName(p.channel, profiles))
+                    .join("、")
                 : "未安排渠道"}
             </small>
           </span>

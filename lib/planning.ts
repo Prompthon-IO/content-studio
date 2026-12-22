@@ -1,4 +1,5 @@
-import type { Channel, Entry, Plan, Release } from "./model";
+import type { Profile } from "./channels";
+import type { Destination, Entry, Plan, Release } from "./model";
 
 export function completed(plan: Plan, history: Release[]) {
   return history.find(
@@ -10,11 +11,33 @@ export function pending(entry: Entry) {
   return entry.plans.filter((plan) => !completed(plan, entry.releases));
 }
 
-export function arrange(plans: Plan[], channel: Channel, active: boolean) {
+export function arrange(
+  plans: Plan[],
+  channel: Destination,
+  active: boolean,
+  defaults?: Profile["data"],
+  now = new Date(),
+) {
+  if (active && defaults && !defaults.enabled) return plans;
   const rest = plans.filter((p) => p.channel !== channel);
-  return active
-    ? [...rest, { id: crypto.randomUUID(), channel, at: null, note: "" }]
-    : rest;
+  if (!active) return rest;
+  let at: string | null = null;
+  if (defaults?.time) {
+    const [hour, minute] = defaults.time.split(":").map(Number);
+    const next = new Date(now);
+    next.setHours(hour, minute, 0, 0);
+    if (next <= now) {
+      next.setDate(next.getDate() + 1);
+      next.setHours(hour, minute, 0, 0);
+    }
+    // A skipped clock time during the spring transition needs manual selection.
+    if (next.getHours() === hour && next.getMinutes() === minute)
+      at = next.toISOString();
+  }
+  return [
+    ...rest,
+    { id: crypto.randomUUID(), channel, at, note: defaults?.note ?? "" },
+  ];
 }
 
 export function localInput(at: string | null) {

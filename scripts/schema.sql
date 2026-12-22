@@ -12,4 +12,9 @@ CREATE TABLE IF NOT EXISTS studio.releases(
  PRIMARY KEY(team,source,version,channel),
  FOREIGN KEY(team,source,version) REFERENCES studio.versions(team,source,version)
 );
+CREATE TABLE IF NOT EXISTS studio.channel_settings(
+ team uuid NOT NULL, channel text NOT NULL, version int NOT NULL CHECK(version>0),
+ data jsonb NOT NULL, author uuid NOT NULL, created timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(team,channel,version)
+);
 COMMIT;

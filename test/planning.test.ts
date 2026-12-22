@@ -26,7 +26,7 @@ test("a release stays completed across edits but a new plan has a new identity",
   const releases = [
     {
       planId: entries[0].id,
-      channel: "Blog",
+      channel: "Blog" as const,
       version: 1,
       created: "2026-01-01",
       url: "https://example.org/",

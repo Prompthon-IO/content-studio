@@ -1,5 +1,14 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
+import { usePathname } from "next/navigation";
+import { ChannelManager, ChannelInfo } from "./channel-manager";
+import { Statistics } from "./statistics";
+import {
+  accounts,
+  displayName,
+  type Profiles,
+  type Profile,
+} from "../lib/channels";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import gfm from "remark-gfm";
 import {
@@ -9,12 +18,13 @@ import {
   CloudUpload,
   Download,
   CalendarDays,
+  SlidersHorizontal,
+  ChartColumn,
   Smartphone,
   Monitor,
   Import,
   LogOut,
   Search,
-  Feather,
   X,
   Send,
   Paperclip,
@@ -27,8 +37,7 @@ import {
   locales,
   main,
   missing,
-  channels,
-  type Channel,
+  type Destination,
   type Locale,
   type Entry,
   type Draft,
@@ -39,7 +48,12 @@ import { pending } from "../lib/planning";
 import { cache, openCache, type Local } from "../lib/local";
 import type { Person } from "../lib/db";
 
-type Library = { items: Entry[]; user: Person; release: boolean };
+type Library = {
+  items: Entry[];
+  user: Person;
+  profiles: Profiles;
+  release: boolean;
+};
 const stamp = () => new Date().toISOString();
 const local = (data: Article): Local => ({
   data,
@@ -68,10 +82,13 @@ function knownImage(url: string, data: Article) {
 function Brand() {
   return (
     <div className="brand">
-      <span>
-        <Feather size={21} />
-      </span>
-      Prompthon <small>Content Studio</small>
+      <img
+        src="/brand/prompthon-wordmark-black.png"
+        width={1210}
+        height={131}
+        alt="Prompthon.io"
+      />
+      <small>Content Studio</small>
     </div>
   );
 }
@@ -85,6 +102,8 @@ function download(a: Article) {
   setTimeout(() => URL.revokeObjectURL(el.href), 1000);
 }
 export default function Studio() {
+  const path = usePathname();
+  const [initial, focusAccount] = useState<Destination>("Blog");
   const [library, setLibrary] = useState<Library>();
   const [copies, setCopies] = useState<Record<string, Local>>({});
   const [selected, select] = useState(""),
@@ -97,7 +116,7 @@ export default function Studio() {
     [modal, dialog] = useState(false);
   const [mobile, setMobile] = useState(false);
   const [filter, setFilter] = useState("全部");
-  const [channel, destination] = useState<Channel>("Blog"),
+  const [channel, destination] = useState<Destination>("Blog"),
     [url, link] = useState(""),
     [reviewed, review] = useState(false);
   const db = useRef<IDBDatabase | null>(null);
@@ -117,7 +136,10 @@ export default function Studio() {
   }
   async function call<T>(path = "", body?: unknown): Promise<T> {
     const r = await fetch(
-      "/api/" + (path.startsWith("session/") ? path : "articles" + path),
+      "/api/" +
+        (path === "channels" || path.startsWith("session/")
+          ? path
+          : "articles" + path),
       {
         cache: "no-store",
         headers: library ? { "x-studio-actor": library.user.actor } : {},
@@ -281,7 +303,7 @@ export default function Studio() {
     save([next]);
     return next;
   }
-  function launch(target: Channel) {
+  function launch(target: Destination) {
     review(false);
     link("");
     destination(target);
@@ -372,10 +394,24 @@ export default function Studio() {
       return true;
     })
     .filter((i) =>
-      (i.title + i.slug + i.plans.map((p) => p.channel).join(" "))
+      (
+        i.title +
+        i.slug +
+        i.plans.map((p) => displayName(p.channel, library.profiles)).join(" ")
+      )
         .toLowerCase()
         .includes(query.toLowerCase()),
     );
+  const available = accounts(library.profiles).filter(
+    (c) => library.profiles[c].data.enabled,
+  );
+  const target =
+    data?.plans?.find((p) => available.includes(p.channel))?.channel ??
+    available[0];
+  function navigate(path: string) {
+    notify("");
+    window.history.pushState(null, "", path);
+  }
   const recorded =
     !row?.dirty &&
     current?.releases.some(
@@ -386,12 +422,14 @@ export default function Studio() {
     row &&
     current &&
     (current.version !== row.version || current.latest !== row.latest);
-  return (
+  const header = (
     <>
       <header>
         <Brand />
         <span className="spacer" />
-        <small>{library.user.name}</small>
+        <small className="team-name" title={library.user.name}>
+          {library.user.name}
+        </small>
         <button
           aria-label="退出登录"
           disabled={busy}
@@ -407,6 +445,56 @@ export default function Studio() {
         </button>
       </header>
       {storageError && <p role="alert">本机保存失败，请立即导出副本。</p>}
+    </>
+  );
+  if (path === "/stats")
+    return (
+      <>
+        {header}
+        <Statistics
+          profiles={library.profiles}
+          items={ordered}
+          scope={library.user.team + ":" + library.user.actor}
+          back={() => navigate("/")}
+          manage={(id) => {
+            focusAccount(id);
+            navigate("/channels");
+          }}
+          choose={(id) => {
+            choose(id, "渠道安排");
+            navigate("/");
+          }}
+        />
+      </>
+    );
+  if (path === "/channels")
+    return (
+      <>
+        {header}
+        <ChannelManager
+          initial={initial}
+          stats={() => navigate("/stats")}
+          profiles={library.profiles}
+          release={library.release}
+          items={ordered}
+          back={() => navigate("/")}
+          save={async (input) => {
+            const result = await call<Profile>("channels", input);
+            setLibrary(
+              (prev) =>
+                prev && {
+                  ...prev,
+                  profiles: { ...prev.profiles, [input.channel]: result },
+                },
+            );
+            return result;
+          }}
+        />
+      </>
+    );
+  return (
+    <>
+      {header}
       <fieldset disabled={busy} className="workspace">
         <aside>
           <div className="bar">
@@ -440,18 +528,31 @@ export default function Studio() {
               新建
             </button>
           </div>
-          <button
-            className={"overview" + (!selected ? " active" : "")}
-            onClick={() => {
-              select("");
-              notify("");
-            }}
-          >
-            <CalendarDays />
-            发布安排
-            <span className="spacer" />
-            {ordered.reduce((n, i) => n + pending(i).length, 0)}
-          </button>
+          <div className="workspace-nav">
+            <button
+              className={"overview" + (!selected ? " active" : "")}
+              onClick={() => {
+                select("");
+                notify("");
+              }}
+            >
+              <CalendarDays />
+              发布安排
+              <span className="spacer" />
+              {ordered.reduce((n, i) => n + pending(i).length, 0)}
+            </button>
+            <button className="overview" onClick={() => navigate("/channels")}>
+              <SlidersHorizontal />
+              渠道管理
+            </button>
+            <button
+              className="overview stats-link"
+              onClick={() => navigate("/stats")}
+            >
+              <ChartColumn />
+              渠道统计
+            </button>
+          </div>
           <label className="search">
             <Search />
             <input
@@ -493,7 +594,7 @@ export default function Studio() {
                   <small className="assigned">
                     待发布 ·{" "}
                     {pending(t)
-                      .map((p) => p.channel)
+                      .map((p) => displayName(p.channel, library.profiles))
                       .join("、")}
                   </small>
                 )}
@@ -504,7 +605,7 @@ export default function Studio() {
                       ...new Set(
                         t.releases
                           .filter((r) => r.channel !== "Blog")
-                          .map((r) => r.channel),
+                          .map((r) => displayName(r.channel, library.profiles)),
                       ),
                     ].join("、")}
                   </small>
@@ -517,7 +618,11 @@ export default function Studio() {
         <section className="desk">
           {message && !modal && <div role="status">{message}</div>}
           {!data ? (
-            <Queue items={ordered} choose={choose} />
+            <Queue
+              profiles={library.profiles}
+              items={ordered}
+              choose={choose}
+            />
           ) : (
             <>
               <div className="bar tools">
@@ -552,8 +657,9 @@ export default function Studio() {
                 </button>
                 <button
                   className="primary"
-                  disabled={!!stale || !!row.diverged}
-                  onClick={() => launch(data.plans?.[0]?.channel ?? "Blog")}
+                  disabled={!!stale || !!row.diverged || !target}
+                  title={!target ? "请先在渠道管理中启用渠道" : undefined}
+                  onClick={() => launch(target)}
                 >
                   <Send />
                   发布管理
@@ -629,6 +735,8 @@ export default function Studio() {
                 {tab === "渠道安排" ? (
                   <Planner
                     key={selected}
+                    profiles={library.profiles}
+                    manage={() => navigate("/channels")}
                     plans={data.plans ?? []}
                     history={current?.releases ?? []}
                     change={(plans) => edit({ plans })}
@@ -794,16 +902,22 @@ export default function Studio() {
                 aria-label="发布渠道"
                 value={channel}
                 onChange={(e) => {
-                  destination(e.target.value as Channel);
+                  destination(e.target.value as Destination);
                   link("");
                   review(false);
                   notify("");
                 }}
               >
-                {channels.map((c) => (
-                  <option key={c}>{c}</option>
+                {available.map((c) => (
+                  <option key={c} value={c}>
+                    {displayName(c, library.profiles)}
+                  </option>
                 ))}
               </select>
+              {!available.includes(channel) && (
+                <p role="alert">该渠道已暂停，请重新选择。</p>
+              )}
+              <ChannelInfo id={channel} profile={library.profiles[channel]} />
               <button
                 className="planlink"
                 onClick={() => {
@@ -851,6 +965,7 @@ export default function Studio() {
               <button
                 className="primary"
                 disabled={
+                  !available.includes(channel) ||
                   recorded ||
                   (channel === "Blog"
                     ? !library.release ||
@@ -871,7 +986,8 @@ export default function Studio() {
                   target="_blank"
                   rel="noreferrer"
                 >
-                  {r.channel} · v{r.version} · {r.created.slice(0, 10)} ↗
+                  {displayName(r.channel, library.profiles)} · v{r.version} ·{" "}
+                  {r.created.slice(0, 10)} ↗
                 </a>
               ))}
             </section>
