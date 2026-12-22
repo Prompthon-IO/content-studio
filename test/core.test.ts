@@ -72,6 +72,9 @@ test("publication prepares only referenced images and leaves private notes out",
     .toBuffer();
   a.publishedAt = new Date().toISOString();
   a.notes = "private";
+  a.plans = [
+    { channel: "Blog", id: randomUUID(), note: "private assignment", at: null },
+  ];
   a.assets.photo = a.assets.unused =
     "data:image/webp;base64," + bytes.toString("base64");
   a.localizations = locales.map((locale) => ({
@@ -82,7 +85,7 @@ test("publication prepares only referenced images and leaves private notes out",
   }));
   const { b, uploads } = await prepare(a);
   assert.equal(uploads.length, 1);
-  assert.ok(!("notes" in b) && !("assets" in b));
+  assert.ok(!("plans" in b) && !("notes" in b) && !("assets" in b));
   assert.match(b.localizations[0].bodyMarkdown, /amazonaws.com/);
   assert.match(main(a).bodyMarkdown, /asset:photo/);
 });

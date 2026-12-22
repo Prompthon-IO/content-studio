@@ -30,7 +30,7 @@ async function send(path: string, body: unknown) {
 export async function prepare(data: Article) {
   if (missing(data).length || !data.publishedAt)
     throw new Failure(422, "请补全三语标题、摘要、正文、封面说明和发布日期");
-  const { notes, assets, ...b } = structuredClone(data);
+  const { notes, assets, plans, ...b } = structuredClone(data);
   const uploads = [];
   for (const [id, uri] of Object.entries(assets)) {
     const marker = "asset:" + id;

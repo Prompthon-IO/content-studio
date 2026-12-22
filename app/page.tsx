@@ -8,7 +8,9 @@ import {
   ArrowUpRight,
   CloudUpload,
   Download,
-  FileText,
+  CalendarDays,
+  Smartphone,
+  Monitor,
   Import,
   LogOut,
   Search,
@@ -25,11 +27,15 @@ import {
   locales,
   main,
   missing,
+  channels,
+  type Channel,
   type Locale,
   type Entry,
   type Draft,
   type Article,
 } from "../lib/model";
+import { Planner, Queue } from "./planner";
+import { pending } from "../lib/planning";
 import { cache, openCache, type Local } from "../lib/local";
 import type { Person } from "../lib/db";
 
@@ -43,6 +49,22 @@ const local = (data: Article): Local => ({
   updated: stamp(),
   dirty: true,
 });
+function knownImage(url: string, data: Article) {
+  if (!data.media.some((m) => m.url === url)) return false;
+  try {
+    const u = new URL(url);
+    return (
+      u.protocol === "https:" &&
+      !u.username &&
+      !u.password &&
+      /^[a-z0-9.-]+\.s3(?:\.[a-z0-9-]+)?\.amazonaws\.com$/.test(u.hostname) &&
+      u.pathname.startsWith("/media/community-profile/blog/") &&
+      !u.search
+    );
+  } catch {
+    return false;
+  }
+}
 function Brand() {
   return (
     <div className="brand">
@@ -73,7 +95,9 @@ export default function Studio() {
   const [query, search] = useState(""),
     [tab, show] = useState("编辑"),
     [modal, dialog] = useState(false);
-  const [channel, destination] = useState("Blog"),
+  const [mobile, setMobile] = useState(false);
+  const [filter, setFilter] = useState("全部");
+  const [channel, destination] = useState<Channel>("Blog"),
     [url, link] = useState(""),
     [reviewed, review] = useState(false);
   const db = useRef<IDBDatabase | null>(null);
@@ -170,11 +194,11 @@ export default function Studio() {
       ],
     });
   }
-  function open(item: Local) {
+  function open(item: Local, view = "编辑") {
     save([item]);
     select(item.data.sourceKey);
     language(item.data.sourceLocale);
-    show("编辑");
+    show(view);
     notify("");
     dialog(false);
   }
@@ -182,11 +206,11 @@ export default function Studio() {
     const draft = await call<Draft>("?source=" + encodeURIComponent(source));
     return { ...draft, data: article.parse(draft.data) };
   }
-  function choose(id: string) {
+  function choose(id: string, view = "预览") {
     void run(async () => {
       const copy = copies[id];
-      if (copy && copy.dirty) open(copy);
-      else open({ ...(await remote(id)), dirty: false });
+      if (copy && copy.dirty) open(copy, view);
+      else open({ ...(await remote(id)), dirty: false }, view);
     });
   }
   async function importPack(f: File) {
@@ -207,7 +231,7 @@ export default function Studio() {
     }
     if (fresh.length) {
       save(fresh);
-      open(fresh[0]);
+      open(fresh[0], "预览");
     }
     notify(
       "导入本机 " +
@@ -256,6 +280,13 @@ export default function Studio() {
     const next = { ...row, version, diverged: false, dirty: false };
     save([next]);
     return next;
+  }
+  function launch(target: Channel) {
+    review(false);
+    link("");
+    destination(target);
+    notify("");
+    dialog(true);
   }
   async function send() {
     const v = row.dirty || !row.version ? await sync() : row;
@@ -324,15 +355,32 @@ export default function Studio() {
         slug: c.data.slug,
         releases: [],
         ...prev,
+        plans: c.data.plans ?? [],
         title: main(c.data).title,
         updated: c.updated,
       });
   }
-  const list = [...entries.values()]
+  const ordered = [...entries.values()].sort((a, b) =>
+    b.updated.localeCompare(a.updated),
+  );
+  const list = ordered
+    .filter((i) => {
+      if (filter === "未安排")
+        return !i.plans.length && !i.live && !i.releases.length;
+      if (filter === "待发布") return pending(i).length > 0;
+      if (filter === "已发布") return !!i.live || i.releases.length > 0;
+      return true;
+    })
     .filter((i) =>
-      (i.title + i.slug).toLowerCase().includes(query.toLowerCase()),
-    )
-    .sort((a, b) => b.updated.localeCompare(a.updated));
+      (i.title + i.slug + i.plans.map((p) => p.channel).join(" "))
+        .toLowerCase()
+        .includes(query.toLowerCase()),
+    );
+  const recorded =
+    !row?.dirty &&
+    current?.releases.some(
+      (r) => r.version === row?.version && r.channel === channel,
+    );
   const needs = data ? missing(data) : [];
   const stale =
     row &&
@@ -392,15 +440,38 @@ export default function Studio() {
               新建
             </button>
           </div>
+          <button
+            className={"overview" + (!selected ? " active" : "")}
+            onClick={() => {
+              select("");
+              notify("");
+            }}
+          >
+            <CalendarDays />
+            发布安排
+            <span className="spacer" />
+            {ordered.reduce((n, i) => n + pending(i).length, 0)}
+          </button>
           <label className="search">
             <Search />
             <input
               aria-label="搜索文章"
               value={query}
-              placeholder="搜索标题或网址"
+              placeholder="搜索标题、网址或渠道"
               onChange={(e) => search(e.target.value)}
             />
           </label>
+          <div className="filters">
+            {["全部", "未安排", "待发布", "已发布"].map((f) => (
+              <button
+                key={f}
+                aria-pressed={f === filter}
+                onClick={() => setFilter(f)}
+              >
+                {f}
+              </button>
+            ))}
+          </div>
           <nav>
             {list.map((t) => (
               <button
@@ -418,6 +489,26 @@ export default function Studio() {
                   {t.live ? " · Blog 已发布" : ""}{" "}
                   <time>{t.updated.slice(5, 10)}</time>
                 </small>
+                {!!pending(t).length && (
+                  <small className="assigned">
+                    待发布 ·{" "}
+                    {pending(t)
+                      .map((p) => p.channel)
+                      .join("、")}
+                  </small>
+                )}
+                {!!t.releases.filter((r) => r.channel !== "Blog").length && (
+                  <small>
+                    已发布 ·{" "}
+                    {[
+                      ...new Set(
+                        t.releases
+                          .filter((r) => r.channel !== "Blog")
+                          .map((r) => r.channel),
+                      ),
+                    ].join("、")}
+                  </small>
+                )}
               </button>
             ))}
             {!list.length && <p>暂无匹配的草稿</p>}
@@ -426,11 +517,7 @@ export default function Studio() {
         <section className="desk">
           {message && !modal && <div role="status">{message}</div>}
           {!data ? (
-            <div className="empty">
-              <FileText size={48} strokeWidth={1} />
-              <h2>开始写作</h2>
-              <p>从稿件库选择文章，或新建一篇本机草稿。</p>
-            </div>
+            <Queue items={ordered} choose={choose} />
           ) : (
             <>
               <div className="bar tools">
@@ -466,13 +553,7 @@ export default function Studio() {
                 <button
                   className="primary"
                   disabled={!!stale || !!row.diverged}
-                  onClick={() => {
-                    review(false);
-                    link("");
-                    destination("Blog");
-                    notify("");
-                    dialog(true);
-                  }}
+                  onClick={() => launch(data.plans?.[0]?.channel ?? "Blog")}
                 >
                   <Send />
                   发布管理
@@ -535,7 +616,7 @@ export default function Studio() {
                     </button>
                   ))}
                   <span className="spacer" />
-                  {["编辑", "预览", "渠道笔记"].map((t) => (
+                  {["预览", "编辑", "渠道安排", "渠道笔记"].map((t) => (
                     <button
                       key={t}
                       aria-pressed={tab === t}
@@ -545,7 +626,16 @@ export default function Studio() {
                     </button>
                   ))}
                 </div>
-                {tab === "编辑" ? (
+                {tab === "渠道安排" ? (
+                  <Planner
+                    key={selected}
+                    plans={data.plans ?? []}
+                    history={current?.releases ?? []}
+                    change={(plans) => edit({ plans })}
+                    launch={launch}
+                    blocked={!!stale || !!row.diverged}
+                  />
+                ) : tab === "编辑" ? (
                   <>
                     <input
                       className="title"
@@ -619,30 +709,67 @@ export default function Studio() {
                     onChange={(e) => edit({ notes: e.target.value })}
                   />
                 ) : (
-                  <article>
-                    <h1>{part.title}</h1>
-                    <p>{part.summary}</p>
-                    <Markdown
-                      skipHtml
-                      remarkPlugins={[gfm]}
-                      urlTransform={(u, k) =>
-                        k === "src" && u.startsWith("asset:")
-                          ? (data.assets[u.slice(6)] ?? "")
-                          : defaultUrlTransform(u)
-                      }
-                      components={{
-                        img: ({ src, alt }) =>
-                          typeof src === "string" &&
-                          src.startsWith("data:image/webp;base64,") ? (
-                            <img src={src} alt={alt} />
-                          ) : (
-                            <em>〔远端图片 · {alt}〕</em>
-                          ),
-                      }}
-                    >
-                      {part.bodyMarkdown}
-                    </Markdown>
-                  </article>
+                  <>
+                    <div className="bar previewOptions">
+                      <small>{part.bodyMarkdown.length} 字符 · 预览</small>
+                      <span className="spacer" />
+                      <button
+                        aria-label="桌面预览"
+                        aria-pressed={!mobile}
+                        onClick={() => setMobile(false)}
+                      >
+                        <Monitor />
+                      </button>
+                      <button
+                        aria-label="手机预览"
+                        aria-pressed={mobile}
+                        onClick={() => setMobile(true)}
+                      >
+                        <Smartphone />
+                      </button>
+                    </div>
+                    <article className={mobile ? "phone" : ""}>
+                      <h1>{part.title || "此语言暂无标题"}</h1>
+                      {!part.bodyMarkdown && (
+                        <p>还没有正文，可切换到「编辑」补充。</p>
+                      )}
+                      {data.coverImageUrl &&
+                        knownImage(data.coverImageUrl, data) && (
+                          <img
+                            src={data.coverImageUrl}
+                            alt={part.coverAlt}
+                            referrerPolicy="no-referrer"
+                          />
+                        )}
+                      <p>{part.summary}</p>
+                      <Markdown
+                        skipHtml
+                        remarkPlugins={[gfm]}
+                        urlTransform={(u, k) =>
+                          k === "src" && u.startsWith("asset:")
+                            ? (data.assets[u.slice(6)] ?? "")
+                            : defaultUrlTransform(u)
+                        }
+                        components={{
+                          img: ({ src, alt }) =>
+                            typeof src === "string" &&
+                            (src.startsWith("data:image/webp;base64,") ||
+                              knownImage(src, data)) ? (
+                              <img
+                                src={src}
+                                alt={alt}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                              />
+                            ) : (
+                              <em>〔远端图片 · {alt}〕</em>
+                            ),
+                        }}
+                      >
+                        {part.bodyMarkdown}
+                      </Markdown>
+                    </article>
+                  </>
                 )}
               </div>
             </>
@@ -666,20 +793,27 @@ export default function Studio() {
               <select
                 aria-label="发布渠道"
                 value={channel}
-                onChange={(e) => destination(e.target.value)}
+                onChange={(e) => {
+                  destination(e.target.value as Channel);
+                  link("");
+                  review(false);
+                  notify("");
+                }}
               >
-                {[
-                  "Blog",
-                  "微信公众号",
-                  "视频号",
-                  "Instagram",
-                  "LinkedIn",
-                  "X",
-                  "小红书",
-                ].map((c) => (
+                {channels.map((c) => (
                   <option key={c}>{c}</option>
                 ))}
               </select>
+              <button
+                className="planlink"
+                onClick={() => {
+                  dialog(false);
+                  show("渠道安排");
+                }}
+              >
+                <CalendarDays />
+                选择渠道与安排时间
+              </button>
               {channel === "Blog" ? (
                 <>
                   {!library.release && <p>当前环境未开启官网发布。</p>}
@@ -708,16 +842,22 @@ export default function Studio() {
                   />
                 </>
               )}
+              {recorded && (
+                <p>
+                  当前版本已登记此渠道。再次发布请在「渠道安排」中新建安排。
+                </p>
+              )}
               {message && <p role="status">{message}</p>}
               <button
                 className="primary"
                 disabled={
-                  channel === "Blog"
+                  recorded ||
+                  (channel === "Blog"
                     ? !library.release ||
                       !reviewed ||
                       !!needs.length ||
                       !data.publishedAt
-                    : !url.startsWith("https://")
+                    : !url.startsWith("https://"))
                 }
                 onClick={() => run(send)}
               >

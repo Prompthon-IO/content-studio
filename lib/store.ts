@@ -1,5 +1,12 @@
 import { Failure, pool, type Person } from "./db";
-import { article, main, type Entry, type Draft, type Article } from "./model";
+import {
+  article,
+  plans,
+  main,
+  type Entry,
+  type Draft,
+  type Article,
+} from "./model";
 const blog = () => pool("STUDIO_BLOG_READER_URL");
 const selection = `SELECT a.source_key AS source,a.slug,a.published_revision_id AS live,r.id AS latest,
  r.created_at AS updated,r.payload_json AS data FROM public.community_blog_articles a
@@ -25,11 +32,14 @@ export async function library(user: Person) {
       `SELECT source,slug,live,latest,updated,data->'localizations' AS loc,data->>'sourceLocale' AS lang FROM (${selection}) current_blog`,
     ),
     pool().query(
-      `SELECT DISTINCT ON(source) source,version,created AS updated,payload->>'slug' AS slug,payload->'localizations' AS loc,payload->>'sourceLocale' AS lang FROM studio.versions WHERE team=$1 ORDER BY source,version DESC`,
+      `SELECT DISTINCT ON(source) source,version,created AS updated,payload->>'slug' AS slug,payload->'plans' AS plans,payload->'localizations' AS loc,payload->>'sourceLocale' AS lang FROM studio.versions WHERE team=$1 ORDER BY source,version DESC`,
       [user.team],
     ),
     pool().query(
-      "SELECT source,version,channel,url,created FROM studio.releases WHERE team=$1 ORDER BY created DESC",
+      `SELECT r.source,r.version,r.channel,r.url,r.created,
+ (SELECT item->>'id' FROM jsonb_array_elements(v.payload->'plans') item WHERE item->>'channel'=r.channel LIMIT 1) AS plan_id
+ FROM studio.releases r JOIN studio.versions v USING(team,source,version)
+ WHERE r.team=$1 ORDER BY r.created DESC`,
       [user.team],
     ),
   ]);
@@ -46,18 +56,18 @@ export async function library(user: Person) {
       latest: prev?.latest ?? r.latest ?? null,
       updated: r.updated.toISOString(),
       version: r.version ?? 0,
+      plans: plans.parse(r.plans ?? []),
       releases: [],
     });
   }
   for (const r of receipts.rows)
-    entries
-      .get(r.source)
-      ?.releases.push({
-        version: r.version,
-        channel: r.channel,
-        url: r.url,
-        created: r.created.toISOString(),
-      });
+    entries.get(r.source)?.releases.push({
+      version: r.version,
+      channel: r.channel,
+      planId: r.plan_id,
+      url: r.url,
+      created: r.created.toISOString(),
+    });
   return [...entries.values()].sort((a, b) =>
     b.updated.localeCompare(a.updated),
   );

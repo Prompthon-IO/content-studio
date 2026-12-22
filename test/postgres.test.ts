@@ -57,10 +57,14 @@ test(
     assert.equal(await sync(user, a, 0, null), 1);
     assert.equal(await sync(user, a, 0, null), 1);
     a.notes = "Test note";
+    a.plans = [{ channel: "X", id: randomUUID(), note: "Private", at: null }];
     await assert.rejects(sync(user, a, 0, null), { status: 409 });
     assert.equal(await sync(user, a, 1, null), 2);
     await receipt(user, source, 2, "X", "example", "https://example.org");
-    assert.equal((await library(user))[0].releases.length, 1);
+    const entry = (await library(user))[0];
+    assert.equal(entry.releases.length, 1);
+    assert.equal(entry.releases[0].planId, a.plans[0].id);
+    assert.deepEqual(entry.plans, a.plans);
     assert.equal((await library({ ...user, team: randomUUID() })).length, 0);
     const id = randomUUID(),
       rev = randomUUID();

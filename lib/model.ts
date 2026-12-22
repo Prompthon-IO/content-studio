@@ -24,6 +24,34 @@ export const portion = z
   .strict();
 export const source = z.string().trim().min(1).max(500);
 const url = z.string().url().max(2048);
+export const externalChannels = [
+  "微信公众号",
+  "视频号",
+  "Instagram",
+  "LinkedIn",
+  "X",
+  "小红书",
+] as const;
+export const channels = ["Blog", ...externalChannels] as const;
+export type Channel = (typeof channels)[number];
+const plan = z
+  .object({
+    id: z.uuid(),
+    channel: z.enum(channels),
+    at: z.iso.datetime().nullable(),
+    note: z.string().max(300),
+  })
+  .strict();
+export type Plan = z.infer<typeof plan>;
+export const plans = z
+  .array(plan)
+  .max(channels.length)
+  .refine(
+    (items) =>
+      new Set(items.map((p) => p.channel)).size === items.length &&
+      new Set(items.map((p) => p.id)).size === items.length,
+    "每个渠道只能有一个当前计划",
+  );
 export const article = z
   .object({
     schemaVersion: z.literal(1),
@@ -68,6 +96,7 @@ export const article = z
         z.string().regex(/^data:image\/webp;base64,[a-zA-Z0-9+/]+=*$/),
       )
       .default({}),
+    plans: plans.default([]),
     notes: z.string().max(100000).default(""),
   })
   .strict()
@@ -79,6 +108,7 @@ export const article = z
   );
 export type Article = z.infer<typeof article>;
 export type Release = {
+  planId: string | null;
   channel: string;
   url: string;
   version: number;
@@ -92,6 +122,7 @@ export type Entry = {
   latest: string | null;
   slug: string;
   updated: string;
+  plans: Plan[];
   releases: Release[];
 };
 export type Draft = {
@@ -121,14 +152,7 @@ export const action = z.discriminatedUnion("type", [
     type: z.literal("receipt"),
     source,
     version: z.number().int().positive(),
-    channel: z.enum([
-      "微信公众号",
-      "视频号",
-      "Instagram",
-      "LinkedIn",
-      "X",
-      "小红书",
-    ]),
+    channel: z.enum(externalChannels),
     url: url.refine(
       (s) =>
         s.startsWith("https://") &&
@@ -165,6 +189,7 @@ export function create(slug: string): Article {
     media: [],
     localizations: [blank("zh-Hans")],
     assets: {},
+    plans: [],
     notes: "",
   };
 }
