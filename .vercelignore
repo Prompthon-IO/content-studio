@@ -1,0 +1,7 @@
+private/
+output/
+.env*
+*.log
+*.tsbuildinfo
+.playwright*
+test/

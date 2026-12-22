@@ -1,0 +1,68 @@
+import { current, ensureWrite, failure, reply } from "../../../lib/auth";
+import { Failure } from "../../../lib/db";
+import { action } from "../../../lib/model";
+import { library, read, receipt, sync, snapshot } from "../../../lib/store";
+import { publish } from "../../../lib/publish";
+export const dynamic = "force-dynamic";
+export async function GET(r: Request) {
+  try {
+    const user = await current();
+    if (
+      r.headers.has("x-studio-actor") &&
+      r.headers.get("x-studio-actor") !== user.actor
+    )
+      throw new Failure(401, "账号已切换，请刷新页面");
+    const id = new URL(r.url).searchParams.get("source");
+    if (id && new URL(r.url).searchParams.has("site")) {
+      const s = await snapshot(id);
+      if (!s) throw new Failure(404, "找不到官网版本");
+      return reply({ data: s.data, latest: s.latest, live: s.live });
+    }
+    return reply(
+      id
+        ? await read(user, id)
+        : {
+            user,
+            items: await library(user),
+            release:
+              process.env.STUDIO_ENABLE_RELEASE === "true" &&
+              process.env.NODE_ENV !== "development" &&
+              (!process.env.VERCEL || process.env.VERCEL_ENV === "production"),
+          },
+    );
+  } catch (e) {
+    return failure(e);
+  }
+}
+export async function POST(r: Request) {
+  try {
+    ensureWrite(r);
+    const user = await current();
+    if (r.headers.get("x-studio-actor") !== user.actor)
+      throw new Failure(401, "账号已切换，请刷新页面");
+    if (Number(r.headers.get("content-length")) > 3500000)
+      throw new Failure(413, "稿件过大，请压缩插图");
+    const raw = await r.text();
+    if (Buffer.byteLength(raw) > 3500000)
+      throw new Failure(413, "稿件过大，请压缩插图");
+    let input;
+    try {
+      input = JSON.parse(raw);
+    } catch {
+      throw new Failure(400, "JSON 格式无效");
+    }
+    const result = action.safeParse(input);
+    if (!result.success)
+      throw new Failure(422, "稿件字段无效，请检查长度、图片和链接");
+    const v = result.data;
+    if (v.type === "sync")
+      return reply({ version: await sync(user, v.data, v.version, v.latest) });
+    if (v.type === "receipt") {
+      await receipt(user, v.source, v.version, v.channel, v.url, v.url);
+      return reply({ ok: true });
+    }
+    return reply(await publish(user, v.source, v.version, v.live, v.latest));
+  } catch (e) {
+    return failure(e);
+  }
+}

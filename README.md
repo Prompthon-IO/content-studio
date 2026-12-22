@@ -1,0 +1,52 @@
+# Prompthon Content Studio
+
+面向 Prompthon 团队的 Next.js 写作与分发工具。公开仓库仅保存应用、迁移工具和虚构测试数据。
+
+## 写作与分发
+
+- 用 Prompthon 登录。每次访问数据时，服务端都会核对账号、团队和成员资格。团队所有者和有效成员使用同一套编辑与发布权限。
+- 文章列表按来源标识合并官网 editorial 文章与团队草稿。选择文章后读取正文。编辑和插图保存在当前浏览器的 IndexedDB，按团队和账号隔离。重载后可继续编辑，重新登录需要联网。清除站点数据会删除未同步稿件。共用设备请使用独立浏览器配置，退出登录会保留本机副本。
+- 点击「同步」提交当前单篇内容、插图和渠道笔记，在专用 PostgreSQL 中生成团队版本。相同内容重复提交会复用版本。并发编辑或官网另行改稿时先导出本机副本，核对后再继续。
+- 「发布管理」中可在审阅中英葡三语后同步并发布到 Blog。只将正文引用的本地图片写入 S3，渠道笔记留在团队稿里。官网接口执行校验、创建版本、记录审核、检查当前公开版本并发布。主稿仍可编辑。S3、官网和工作室分属不同系统，发生超时请先核实官网版本和回执，再决定是否重试。已上传的图片可能保留。
+- 其余渠道通过现有工具发送，回到工作室登记公开链接。每个团队版本的每个渠道保留一条回执。登记链接不会向社交平台发文。
+
+## 本机运行
+
+使用 Node.js 24、npm 和本机 PostgreSQL。执行 `npm ci`，从 `.env.example` 复制一份 `.env.local`。迁移命令只读取进程环境，按以下方式显式加载配置。
+
+```sh
+node --env-file=.env.local --import tsx scripts/migrate.ts --apply
+npm run dev -- --port 3213
+```
+
+迁移只创建独立 Studio 数据库的 studio.versions 和 studio.releases。请使用专用迁移角色。运行时角色只需对该 schema 使用 USAGE、SELECT、INSERT。开发时连接本机测试库，官网发布默认关闭。
+
+| 变量                                    | 用途                                                                                                                                                                |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| STUDIO_ORIGIN                           | 固定访问地址，无尾斜线。部署使用 HTTPS，可用稳定的 vercel.app 地址                                                                                                  |
+| STUDIO_CLIENT_ID / STUDIO_CLIENT_SECRET | 为本应用登记的 Prompthon OIDC 机密客户端，回调为 STUDIO_ORIGIN 加 /api/session/callback。使用 Authorization Code、PKCE、client_secret_basic，sub 对应 Clerk 用户 ID |
+| STUDIO_COOKIE_SECRET                    | 每个环境独立，至少 40 字符的高熵随机值，可用 openssl rand -hex 32 生成                                                                                              |
+| STUDIO_TEAM_ID                          | Community 中获准使用此工作室的团队 UUID                                                                                                                             |
+| STUDIO_DATABASE_URL                     | 独立的 Studio PostgreSQL                                                                                                                                            |
+| STUDIO_TEAM_READER_URL                  | 只读访问 user、actor、team、team_member_role 的必要字段                                                                                                             |
+| STUDIO_BLOG_READER_URL                  | 只读访问 community_team_profiles、community_team_membership_roles、community_blog_articles、community_blog_article_revisions 的必要字段                             |
+| STUDIO_ENABLE_RELEASE                   | 默认 false。仅在已验收且受控的正式环境启用                                                                                                                          |
+| STUDIO_BLOG_TOKEN                       | 官网 Blog 接口专用凭据，仅供服务端发布                                                                                                                              |
+| STUDIO_BUCKET / STUDIO_REGION           | 既有 Blog S3 桶与区域，AWS 凭据链只授予 media/community-profile/blog/editorial/ 前缀的必要写权限                                                                    |
+
+登录 Cookie 使用 HttpOnly、SameSite=Lax，HTTPS 下使用 Secure 与 __Host- 前缀。有效期一小时。不要在公开仓库、客户端变量、外部贡献者的预览环境或不受信任的构建中配置生产凭据。部署前确认团队、套餐用途及环境隔离，保持发布开关关闭，先验证真实登录与成员撤销。
+
+## 导入本机归档
+
+```sh
+mkdir -p private
+npm run import:articles -- ../output private/articles.json
+```
+
+读取 articles/_/article.md、wechat/_/*/article.md 和一级子目录的 _\_article_updated.md。存在 revisions/v2/article-final.md 时采用该终稿。按标题匹配 website/_/bundles 下的官网来源标识，压缩本机图片为 WebP，将视频号段落分入笔记。不会覆盖已存在的输出文件或向网络发送内容。
+
+用「导入」选择生成的 JSON。已存在相同来源标识的条目会跳过，请保留原始归档以便人工核对其他版本。导入包仅用于本机，不要提交。单篇同步请求上限 3.5 MB。
+
+## 验证
+
+`npm run check`、`npm test`、`npm run build`。默认跳过集成测试。对全新空白本机数据库 studio_test 设置 STUDIO_TEST_URL 后运行 `npm test` 可验证成员、版本、渠道回执与模拟发布。测试会创建虚构的公共表，请使用一次性实例。真实 OIDC、S3 和官网发布需要独立上线验收。

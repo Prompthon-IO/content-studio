@@ -1,0 +1,126 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { pool, member } from "../lib/db";
+import { create, main } from "../lib/model";
+import { sync, read, library, receipt } from "../lib/store";
+import { publish } from "../lib/publish";
+const url = process.env.STUDIO_TEST_URL;
+test(
+  "isolated database: team, versions, website and channels",
+  { skip: !url },
+  async () => {
+    const target = new URL(url!);
+    assert.ok(
+      ["localhost", "127.0.0.1"].includes(target.hostname) &&
+        target.pathname === "/studio_test",
+    );
+    const actor = randomUUID(),
+      team = randomUUID(),
+      owner = randomUUID();
+    Object.assign(process.env, {
+      STUDIO_DATABASE_URL: url,
+      STUDIO_BLOG_READER_URL: url,
+      STUDIO_TEAM_READER_URL: url,
+      STUDIO_TEAM_ID: team,
+    });
+    const db = pool();
+    await db.query(`
+ CREATE TABLE public."user"(actor_id uuid,clerk_id text);
+ CREATE TABLE actor(id uuid,nature text);
+ CREATE TABLE team(id uuid,name text,owner_actor_id uuid);
+ CREATE TABLE team_member_role(team_id uuid,member_actor_id uuid);
+ CREATE TABLE community_team_profiles(team_id uuid,status text);
+ CREATE TABLE community_team_membership_roles(team_id uuid,actor_id uuid,active boolean);
+ CREATE TABLE community_blog_articles(id uuid,source_key text,slug text,published_revision_id uuid,status text,kind text);
+ CREATE TABLE community_blog_article_revisions(id uuid,article_id uuid,created_at timestamptz default now(),payload_json jsonb,state text,revision_number int);
+ INSERT INTO public."user" VALUES ('${actor}','sample'),('${owner}','owner');
+ INSERT INTO actor VALUES ('${actor}','human'),('${owner}','human');
+ INSERT INTO team VALUES ('${team}','Demo Team','${owner}');
+ INSERT INTO community_team_profiles VALUES ('${team}','active');
+ `);
+    await db.query(readFileSync("scripts/schema.sql", "utf8"));
+    await assert.rejects(member("sample"), { status: 403 });
+    assert.ok((await member("owner")).owner);
+    await db.query("INSERT INTO team_member_role VALUES($1,$2)", [team, actor]);
+    const user = await member("sample");
+    await db.query(
+      "INSERT INTO community_team_membership_roles VALUES($1,$2,false)",
+      [team, actor],
+    );
+    await assert.rejects(member("sample"), { status: 403 });
+    await db.query("UPDATE community_team_membership_roles SET active=true");
+    const a = create("local"),
+      source = a.sourceKey;
+    Object.assign(main(a), { title: "Test", bodyMarkdown: "Testing" });
+    assert.equal(await sync(user, a, 0, null), 1);
+    assert.equal(await sync(user, a, 0, null), 1);
+    a.notes = "Test note";
+    await assert.rejects(sync(user, a, 0, null), { status: 409 });
+    assert.equal(await sync(user, a, 1, null), 2);
+    await receipt(user, source, 2, "X", "example", "https://example.org");
+    assert.equal((await library(user))[0].releases.length, 1);
+    assert.equal((await library({ ...user, team: randomUUID() })).length, 0);
+    const id = randomUUID(),
+      rev = randomUUID();
+    await db.query(
+      "INSERT INTO community_blog_articles VALUES($1,$2,$3,$4,'published','editorial')",
+      [id, source, a.slug, rev],
+    );
+    await db.query(
+      "INSERT INTO community_blog_article_revisions(id,article_id,payload_json,state,revision_number) VALUES($1,$2,$3,'published',1)",
+      [rev, id, a],
+    );
+    assert.ok((await read(user, source)).diverged);
+    await assert.rejects(sync(user, a, 2, null), { status: 409 });
+    assert.equal(await sync(user, a, 2, rev), 3);
+    assert.ok(!(await read(user, source)).diverged);
+    assert.equal((await library(user))[0].live, rev);
+    const original = global.fetch;
+    try {
+      const b = create("ready");
+      b.publishedAt = new Date().toISOString();
+      b.localizations = (["zh-Hans", "en", "pt-BR"] as const).map((locale) => ({
+        ...main(a),
+        locale,
+        summary: "demo",
+      }));
+      await sync(user, b, 0, null);
+      const mock = {
+        articleId: randomUUID(),
+        revisionId: randomUUID(),
+        payloadSha256: "a".repeat(64),
+        sourceSha256: "b".repeat(64),
+      };
+      const calls: string[] = [];
+      global.fetch = async (input, init) => {
+        calls.push(String(input));
+        const body = JSON.parse(String(init?.body));
+        if (calls.length === 2)
+          assert.equal(
+            body.localizations[1].translatedFromSourceSha256,
+            mock.sourceSha256,
+          );
+        if (calls.length === 4) assert.equal(body.reviews.length, 3);
+        if (calls.length === 5)
+          assert.equal(body.expectedPublishedRevisionId, null);
+        return Response.json({ data: mock });
+      };
+      Object.assign(process.env, {
+        STUDIO_ENABLE_RELEASE: "true",
+        STUDIO_BLOG_TOKEN: "fixture",
+      });
+      await publish(user, b.sourceKey, 1, null, null);
+      assert.equal(calls.length, 5);
+      assert.equal(
+        (await library(user)).find((i) => i.source === b.sourceKey)?.releases[0]
+          .channel,
+        "Blog",
+      );
+    } finally {
+      global.fetch = original;
+      process.env.STUDIO_ENABLE_RELEASE = "false";
+    }
+  },
+);
