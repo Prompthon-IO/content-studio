@@ -9,8 +9,8 @@ import {
   type Profiles,
   type Profile,
 } from "../lib/channels";
-import Markdown, { defaultUrlTransform } from "react-markdown";
-import gfm from "remark-gfm";
+import { ArticlePreview } from "./article-preview";
+import { DraftActivity, localLabel } from "./draft-activity";
 import {
   BookOpen,
   Plus,
@@ -44,41 +44,27 @@ import {
   type Article,
 } from "../lib/model";
 import { Planner, Queue } from "./planner";
-import { pending } from "../lib/planning";
+import { pending, localInput } from "../lib/planning";
 import { cache, openCache, type Local } from "../lib/local";
 import type { Person } from "../lib/db";
 
 type Library = {
   items: Entry[];
   user: Person;
+  viewerName: string;
   profiles: Profiles;
   release: boolean;
 };
 const stamp = () => new Date().toISOString();
-const local = (data: Article): Local => ({
+const local = (data: Article, origin: Local["origin"]): Local => ({
   data,
+  origin,
   version: 0,
   live: null,
   latest: null,
   updated: stamp(),
   dirty: true,
 });
-function knownImage(url: string, data: Article) {
-  if (!data.media.some((m) => m.url === url)) return false;
-  try {
-    const u = new URL(url);
-    return (
-      u.protocol === "https:" &&
-      !u.username &&
-      !u.password &&
-      /^[a-z0-9.-]+\.s3(?:\.[a-z0-9-]+)?\.amazonaws\.com$/.test(u.hostname) &&
-      u.pathname.startsWith("/media/community-profile/blog/") &&
-      !u.search
-    );
-  } catch {
-    return false;
-  }
-}
 function Brand() {
   return (
     <div className="brand">
@@ -232,7 +218,14 @@ export default function Studio() {
     void run(async () => {
       const copy = copies[id];
       if (copy && copy.dirty) open(copy, view);
-      else open({ ...(await remote(id)), dirty: false }, view);
+      else {
+        const draft = await remote(id);
+        if (
+          draft.version !== library?.items.find((v) => v.source === id)?.version
+        )
+          await refresh();
+        open({ ...draft, dirty: false }, view);
+      }
     });
   }
   async function importPack(f: File) {
@@ -249,7 +242,7 @@ export default function Studio() {
     for (const a of items) {
       if (seen.has(a.sourceKey)) continue;
       seen.add(a.sourceKey);
-      fresh.push(local(a));
+      fresh.push(local(a, "import"));
     }
     if (fresh.length) {
       save(fresh);
@@ -397,6 +390,9 @@ export default function Studio() {
       (
         i.title +
         i.slug +
+        (i.contributors?.creator ?? "") +
+        (i.contributors?.editor ?? "") +
+        (copies[i.source]?.dirty ? library.viewerName : "") +
         i.plans.map((p) => displayName(p.channel, library.profiles)).join(" ")
       )
         .toLowerCase()
@@ -427,8 +423,11 @@ export default function Studio() {
       <header>
         <Brand />
         <span className="spacer" />
-        <small className="team-name" title={library.user.name}>
-          {library.user.name}
+        <small
+          className="team-name"
+          title={library.viewerName + " · " + library.user.name}
+        >
+          {library.viewerName} · {library.user.name}
         </small>
         <button
           aria-label="退出登录"
@@ -521,7 +520,12 @@ export default function Studio() {
             <button
               className="primary"
               onClick={() =>
-                open(local(create("story-" + crypto.randomUUID().slice(0, 12))))
+                open(
+                  local(
+                    create("story-" + crypto.randomUUID().slice(0, 12)),
+                    "new",
+                  ),
+                )
               }
             >
               <Plus />
@@ -558,7 +562,7 @@ export default function Studio() {
             <input
               aria-label="搜索文章"
               value={query}
-              placeholder="搜索标题、网址或渠道"
+              placeholder="搜索标题、成员、网址或渠道"
               onChange={(e) => search(e.target.value)}
             />
           </label>
@@ -588,8 +592,23 @@ export default function Studio() {
                       ? "团队 v" + t.version
                       : "官网原稿"}
                   {t.live ? " · Blog 已发布" : ""}{" "}
-                  <time>{t.updated.slice(5, 10)}</time>
+                  <time dateTime={t.updated}>
+                    {localInput(t.updated).slice(5, 10)}
+                  </time>
                 </small>
+                {t.contributors && (
+                  <small className="credit-line">
+                    {t.contributors.creator && t.contributors.creator + " 创建"}
+                    {t.contributors.creator && t.version > 1 && " · "}
+                    {(t.version > 1 || !t.contributors.creator) &&
+                      t.contributors.editor + " 修改"}
+                  </small>
+                )}
+                {copies[t.source]?.dirty && (
+                  <small className="credit-line">
+                    {localLabel(copies[t.source])} · {library.viewerName}
+                  </small>
+                )}
                 {!!pending(t).length && (
                   <small className="assigned">
                     待发布 ·{" "}
@@ -711,6 +730,13 @@ export default function Studio() {
                 </div>
               )}
               <div className="paper">
+                <DraftActivity
+                  key={selected}
+                  entry={current}
+                  draft={row}
+                  viewer={library.viewerName}
+                  load={call}
+                />
                 <div className="bar tabs">
                   {locales.map((l) => (
                     <button
@@ -836,47 +862,7 @@ export default function Studio() {
                         <Smartphone />
                       </button>
                     </div>
-                    <article className={mobile ? "phone" : ""}>
-                      <h1>{part.title || "此语言暂无标题"}</h1>
-                      {!part.bodyMarkdown && (
-                        <p>还没有正文，可切换到「编辑」补充。</p>
-                      )}
-                      {data.coverImageUrl &&
-                        knownImage(data.coverImageUrl, data) && (
-                          <img
-                            src={data.coverImageUrl}
-                            alt={part.coverAlt}
-                            referrerPolicy="no-referrer"
-                          />
-                        )}
-                      <p>{part.summary}</p>
-                      <Markdown
-                        skipHtml
-                        remarkPlugins={[gfm]}
-                        urlTransform={(u, k) =>
-                          k === "src" && u.startsWith("asset:")
-                            ? (data.assets[u.slice(6)] ?? "")
-                            : defaultUrlTransform(u)
-                        }
-                        components={{
-                          img: ({ src, alt }) =>
-                            typeof src === "string" &&
-                            (src.startsWith("data:image/webp;base64,") ||
-                              knownImage(src, data)) ? (
-                              <img
-                                src={src}
-                                alt={alt}
-                                loading="lazy"
-                                referrerPolicy="no-referrer"
-                              />
-                            ) : (
-                              <em>〔远端图片 · {alt}〕</em>
-                            ),
-                        }}
-                      >
-                        {part.bodyMarkdown}
-                      </Markdown>
-                    </article>
+                    <ArticlePreview data={data} part={part} mobile={mobile} />
                   </>
                 )}
               </div>

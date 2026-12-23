@@ -1,5 +1,8 @@
 import type { Draft } from "./model";
-export type Local = Draft & { dirty: boolean };
+export type Local = Draft & {
+  dirty: boolean;
+  origin?: "new" | "import";
+};
 export function openCache(team: string, actor: string) {
   return new Promise<IDBDatabase>((ok, fail) => {
     const r = indexedDB.open("studio:" + team + ":" + actor, 1);

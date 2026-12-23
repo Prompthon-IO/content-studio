@@ -7,6 +7,7 @@ import {
   type Entry,
   type Draft,
   type Article,
+  type VersionInfo,
 } from "./model";
 const blog = () => pool("STUDIO_BLOG_READER_URL");
 const selection = `SELECT a.source_key AS source,a.slug,a.published_revision_id AS live,r.id AS latest,
@@ -27,13 +28,74 @@ export async function snapshot(key: string) {
       }
     | undefined;
 }
+// Resolve only actors from the authenticated team query, never IDs from the client.
+async function actorNames(team: string, ids: string[]) {
+  const actors = [...new Set(ids)];
+  const names = new Map<string, string>();
+  if (actors.length) {
+    try {
+      const { rows } = await blog().query(
+        `SELECT id, public.community_team_actor_display_name($1, id) AS name
+         FROM unnest($2::uuid[]) AS authors(id)`,
+        [team, actors],
+      );
+      for (const { id, name } of rows)
+        if (name?.trim()) names.set(id, name.trim());
+    } catch (e) {
+      // Older Community readers may lack the optional profile function or grants.
+      if (!["42883", "42P01", "42501"].includes((e as { code: string }).code))
+        throw e;
+    }
+  }
+  return (id: string) => names.get(id) ?? "成员 " + id.slice(0, 8);
+}
+
+export async function versionHistory(
+  user: Person,
+  source: string,
+): Promise<VersionInfo[]> {
+  const { rows } = await pool().query(
+    `SELECT version,author,created FROM studio.versions
+     WHERE team=$1 AND source=$2 ORDER BY version DESC`,
+    [user.team, source],
+  );
+  const name = await actorNames(
+    user.team,
+    rows.map((r) => r.author),
+  );
+  return rows.map((r) => ({
+    version: r.version,
+    author: name(r.author),
+    created: r.created.toISOString(),
+  }));
+}
+
+export async function readVersion(
+  user: Person,
+  source: string,
+  version: number,
+) {
+  const { rows } = await pool().query(
+    "SELECT payload FROM studio.versions WHERE team=$1 AND source=$2 AND version=$3",
+    [user.team, source, version],
+  );
+  if (!rows.length) throw new Failure(404, "找不到此团队版本");
+  return article.parse(rows[0].payload);
+}
+
 export async function library(user: Person) {
   const [site, versions, receipts] = await Promise.all([
     blog().query(
       `SELECT source,slug,live,latest,updated,data->'localizations' AS loc,data->>'sourceLocale' AS lang FROM (${selection}) current_blog`,
     ),
     pool().query(
-      `SELECT DISTINCT ON(source) source,version,created AS updated,payload->>'slug' AS slug,payload->'plans' AS plans,payload->'localizations' AS loc,payload->>'sourceLocale' AS lang FROM studio.versions WHERE team=$1 ORDER BY source,version DESC`,
+      `SELECT latest.*,initial.author AS creator FROM (
+         SELECT DISTINCT ON(source) source,version,author,created AS updated,
+           payload->>'slug' AS slug,payload->'plans' AS plans,
+           payload->'localizations' AS loc,payload->>'sourceLocale' AS lang
+         FROM studio.versions WHERE team=$1 ORDER BY source,version DESC
+       ) latest LEFT JOIN studio.versions initial
+       ON initial.team=$1 AND initial.source=latest.source AND initial.version=1`,
       [user.team],
     ),
     pool().query(
@@ -43,6 +105,10 @@ export async function library(user: Person) {
  WHERE r.team=$1 ORDER BY r.created DESC`,
       [user.team],
     ),
+  ]);
+  const name = await actorNames(user.team, [
+    user.actor,
+    ...versions.rows.flatMap((r) => [r.creator, r.author].filter(Boolean)),
   ]);
   const entries = new Map<string, Entry>();
   for (const r of [...site.rows, ...versions.rows]) {
@@ -57,6 +123,12 @@ export async function library(user: Person) {
       latest: prev?.latest ?? r.latest ?? null,
       updated: r.updated.toISOString(),
       version: r.version ?? 0,
+      contributors: r.author
+        ? {
+            creator: r.creator ? name(r.creator) : null,
+            editor: name(r.author),
+          }
+        : undefined,
       plans: plans.parse(r.plans ?? []),
       releases: [],
     });
@@ -69,9 +141,12 @@ export async function library(user: Person) {
       url: r.url,
       created: r.created.toISOString(),
     });
-  return [...entries.values()].sort((a, b) =>
-    b.updated.localeCompare(a.updated),
-  );
+  return {
+    viewerName: name(user.actor),
+    items: [...entries.values()].sort((a, b) =>
+      b.updated.localeCompare(a.updated),
+    ),
+  };
 }
 export async function read(user: Person, source: string): Promise<Draft> {
   const [site, version] = await Promise.all([

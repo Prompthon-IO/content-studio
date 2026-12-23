@@ -1,8 +1,16 @@
 import { loadProfiles, requireEnabled } from "../../../lib/channel-store";
 import { current, ensureWrite, failure, reply } from "../../../lib/auth";
 import { Failure } from "../../../lib/db";
-import { action } from "../../../lib/model";
-import { library, read, receipt, sync, snapshot } from "../../../lib/store";
+import { action, source } from "../../../lib/model";
+import {
+  library,
+  read,
+  readVersion,
+  receipt,
+  sync,
+  snapshot,
+  versionHistory,
+} from "../../../lib/store";
 import { publish } from "../../../lib/publish";
 export const dynamic = "force-dynamic";
 export async function GET(r: Request) {
@@ -13,20 +21,31 @@ export async function GET(r: Request) {
       r.headers.get("x-studio-actor") !== user.actor
     )
       throw new Failure(401, "账号已切换，请刷新页面");
-    const id = new URL(r.url).searchParams.get("source");
-    if (id && new URL(r.url).searchParams.has("site")) {
+    const params = new URL(r.url).searchParams;
+    const id = params.get("source");
+    if (params.has("history") || params.has("version")) {
+      const key = source.safeParse(id);
+      if (!key.success) throw new Failure(400, "请选择稿件");
+      if (params.has("history"))
+        return reply(await versionHistory(user, key.data));
+      const v = Number(params.get("version"));
+      if (!Number.isInteger(v) || v < 1 || v > 2147483647)
+        throw new Failure(400, "版本号无效");
+      return reply(await readVersion(user, key.data, v));
+    }
+    if (id && params.has("site")) {
       const s = await snapshot(id);
       if (!s) throw new Failure(404, "找不到官网版本");
       return reply({ data: s.data, latest: s.latest, live: s.live });
     }
     if (id) return reply(await read(user, id));
-    const [items, profiles] = await Promise.all([
+    const [catalog, profiles] = await Promise.all([
       library(user),
       loadProfiles(user),
     ]);
     return reply({
       user,
-      items,
+      ...catalog,
       profiles,
       release:
         process.env.STUDIO_ENABLE_RELEASE === "true" &&

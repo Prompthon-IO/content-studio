@@ -120,6 +120,11 @@ export const article = z
       a.localizations.some((l) => l.locale === a.sourceLocale),
   );
 export type Article = z.infer<typeof article>;
+export type VersionInfo = {
+  version: number;
+  author: string;
+  created: string;
+};
 export type Release = {
   planId: string | null;
   channel: Destination;
@@ -130,6 +135,7 @@ export type Release = {
 export type Entry = {
   source: string;
   title: string;
+  contributors?: { creator: string | null; editor: string };
   version: number;
   live: string | null;
   latest: string | null;

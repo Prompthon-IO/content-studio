@@ -9,7 +9,14 @@ import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { pool, member } from "../lib/db";
 import { create, main } from "../lib/model";
-import { sync, read, library, receipt } from "../lib/store";
+import {
+  sync,
+  read,
+  library,
+  receipt,
+  versionHistory,
+  readVersion,
+} from "../lib/store";
 import { publish } from "../lib/publish";
 const url = process.env.STUDIO_TEST_URL;
 test(
@@ -47,7 +54,8 @@ test(
  `);
     await db.query(readFileSync("scripts/schema.sql", "utf8"));
     await assert.rejects(member("sample"), { status: 403 });
-    assert.ok((await member("owner")).owner);
+    const second = await member("owner");
+    assert.ok(second.owner);
     await db.query("INSERT INTO team_member_role VALUES($1,$2)", [team, actor]);
     const user = await member("sample");
     await db.query(
@@ -60,17 +68,55 @@ test(
       source = a.sourceKey;
     Object.assign(main(a), { title: "Test", bodyMarkdown: "Testing" });
     assert.equal(await sync(user, a, 0, null), 1);
-    assert.equal(await sync(user, a, 0, null), 1);
+    assert.equal(await sync(second, a, 0, null), 1);
+    // The existing read-only role may not have access to Community profiles yet.
+    assert.equal(
+      (await versionHistory(user, source))[0].author,
+      "成员 " + actor.slice(0, 8),
+    );
+    await db.query(`
+      CREATE FUNCTION community_team_actor_display_name(t uuid, a uuid)
+      RETURNS text LANGUAGE sql STABLE AS $$
+        SELECT CASE WHEN t = '${team}' THEN
+          CASE a WHEN '${actor}' THEN '周宁' WHEN '${owner}' THEN '林杉' END
+        END
+      $$;
+    `);
     a.notes = "Test note";
     a.plans = [{ channel: "X", id: randomUUID(), note: "Private", at: null }];
     await assert.rejects(sync(user, a, 0, null), { status: 409 });
-    assert.equal(await sync(user, a, 1, null), 2);
+    assert.equal(await sync(second, a, 1, null), 2);
     await receipt(user, source, 2, "X", "example", "https://example.org");
-    const entry = (await library(user))[0];
+    const catalog = await library(user);
+    const entry = catalog.items[0];
+    assert.equal(catalog.viewerName, "周宁");
+    assert.deepEqual(entry.contributors, { creator: "周宁", editor: "林杉" });
+    const versions = await versionHistory(user, source);
+    assert.deepEqual(
+      versions.map((v) => [v.version, v.author]),
+      [
+        [2, "林杉"],
+        [1, "周宁"],
+      ],
+    );
+    assert.equal(versions[0].created, entry.updated);
+    assert.deepEqual(Object.keys(versions[0]).sort(), [
+      "author",
+      "created",
+      "version",
+    ]);
+    assert.equal((await readVersion(user, source, 1)).notes, "");
+    assert.equal((await readVersion(user, source, 2)).notes, "Test note");
+    assert.equal((await readVersion(user, source, 2)).authorName, "Prompthon");
+    const otherTeam = { ...user, team: randomUUID() };
+    assert.deepEqual(await versionHistory(otherTeam, source), []);
+    assert.deepEqual(await versionHistory(user, "missing"), []);
+    await assert.rejects(readVersion(otherTeam, source, 1), { status: 404 });
+    await assert.rejects(readVersion(user, source, 3), { status: 404 });
     assert.equal(entry.releases.length, 1);
     assert.equal(entry.releases[0].planId, a.plans[0].id);
     assert.deepEqual(entry.plans, a.plans);
-    assert.equal((await library({ ...user, team: randomUUID() })).length, 0);
+    assert.equal((await library(otherTeam)).items.length, 0);
     const initial = (await loadProfiles(user)).X;
     const paused = {
       channel: "X" as const,
@@ -93,7 +139,7 @@ test(
     );
     const another = { ...a, plans: [{ ...a.plans[0], id: randomUUID() }] };
     await assert.rejects(sync(user, another, 2, null), { status: 409 });
-    assert.equal((await library(user))[0].releases.length, 1);
+    assert.equal((await library(user)).items[0].releases.length, 1);
     const id = randomUUID(),
       rev = randomUUID();
     await db.query(
@@ -108,7 +154,7 @@ test(
     await assert.rejects(sync(user, a, 2, null), { status: 409 });
     assert.equal(await sync(user, a, 2, rev), 3);
     assert.ok(!(await read(user, source)).diverged);
-    assert.equal((await library(user))[0].live, rev);
+    assert.equal((await library(user)).items[0].live, rev);
     await saveProfile(user, { channel: "X", version: 1, data: initial.data });
     await requireEnabled(user, "X");
     const secondary = `X:${randomUUID()}` as const;
@@ -140,7 +186,7 @@ test(
       "second",
       "https://example.org/second",
     );
-    const history = (await library(user))[0].releases.filter(
+    const history = (await library(user)).items[0].releases.filter(
       (x) => x.version === 4,
     );
     assert.equal(history.length, 2);
@@ -186,8 +232,8 @@ test(
       await publish(user, b.sourceKey, 1, null, null);
       assert.equal(calls.length, 5);
       assert.equal(
-        (await library(user)).find((i) => i.source === b.sourceKey)?.releases[0]
-          .channel,
+        (await library(user)).items.find((i) => i.source === b.sourceKey)
+          ?.releases[0].channel,
         "Blog",
       );
     } finally {
