@@ -29,25 +29,70 @@ export async function snapshot(key: string) {
     | undefined;
 }
 // Resolve only actors from the authenticated team query, never IDs from the client.
-async function actorNames(team: string, ids: string[]) {
+function clerkAvatar(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    if (
+      url.origin === "https://img.clerk.com" &&
+      !url.username &&
+      !url.password
+    )
+      return url.href;
+  } catch {}
+  return null;
+}
+
+function profileUnavailable(error: unknown) {
+  return ["42883", "42P01", "42703", "42501"].includes(
+    (error as { code: string }).code,
+  );
+}
+
+async function actorProfiles(team: string, ids: string[]) {
   const actors = [...new Set(ids)];
-  const names = new Map<string, string>();
+  const profiles = new Map<
+    string,
+    { name: string; avatarUrl: string | null }
+  >();
   if (actors.length) {
+    const fallback = (id: string) => "成员 " + id.slice(0, 8);
+    const select = `SELECT id, public.community_team_actor_display_name($1, id) AS name`;
+    const from = ` FROM unnest($2::uuid[]) AS authors(id)`;
     try {
-      const { rows } = await blog().query(
-        `SELECT id, public.community_team_actor_display_name($1, id) AS name
-         FROM unnest($2::uuid[]) AS authors(id)`,
-        [team, actors],
-      );
-      for (const { id, name } of rows)
-        if (name?.trim()) names.set(id, name.trim());
+      let result;
+      try {
+        result = await blog().query(
+          select +
+            ", p.avatar_url" +
+            from +
+            " LEFT JOIN public.community_actor_profiles p ON p.actor_id=authors.id",
+          [team, actors],
+        );
+      } catch (e) {
+        if (!profileUnavailable(e)) throw e;
+        try {
+          result = await blog().query(
+            "SELECT actor_id AS id, display_name AS name, avatar_url FROM public.community_actor_profiles WHERE actor_id=ANY($1::uuid[])",
+            [actors],
+          );
+        } catch (e) {
+          if (!profileUnavailable(e)) throw e;
+          result = await blog().query(select + from, [team, actors]);
+        }
+      }
+      for (const { id, name, avatar_url } of result.rows)
+        profiles.set(id, {
+          name: name?.trim() || fallback(id),
+          avatarUrl: clerkAvatar(avatar_url),
+        });
     } catch (e) {
       // Older Community readers may lack the optional profile function or grants.
-      if (!["42883", "42P01", "42501"].includes((e as { code: string }).code))
-        throw e;
+      if (!profileUnavailable(e)) throw e;
     }
   }
-  return (id: string) => names.get(id) ?? "成员 " + id.slice(0, 8);
+  return (id: string) =>
+    profiles.get(id) ?? { name: "成员 " + id.slice(0, 8), avatarUrl: null };
 }
 
 export async function versionHistory(
@@ -59,13 +104,14 @@ export async function versionHistory(
      WHERE team=$1 AND source=$2 ORDER BY version DESC`,
     [user.team, source],
   );
-  const name = await actorNames(
+  const profile = await actorProfiles(
     user.team,
     rows.map((r) => r.author),
   );
   return rows.map((r) => ({
     version: r.version,
-    author: name(r.author),
+    author: profile(r.author).name,
+    avatarUrl: profile(r.author).avatarUrl,
     created: r.created.toISOString(),
   }));
 }
@@ -89,7 +135,7 @@ export async function library(user: Person) {
       `SELECT source,slug,live,latest,updated,data->'localizations' AS loc,data->>'sourceLocale' AS lang FROM (${selection}) current_blog`,
     ),
     pool().query(
-      `SELECT latest.*,initial.author AS creator FROM (
+      `SELECT latest.*,initial.author AS creator,initial.created AS created FROM (
          SELECT DISTINCT ON(source) source,version,author,created AS updated,
            payload->>'slug' AS slug,payload->'plans' AS plans,
            payload->'localizations' AS loc,payload->>'sourceLocale' AS lang
@@ -106,7 +152,7 @@ export async function library(user: Person) {
       [user.team],
     ),
   ]);
-  const name = await actorNames(user.team, [
+  const profile = await actorProfiles(user.team, [
     user.actor,
     ...versions.rows.flatMap((r) => [r.creator, r.author].filter(Boolean)),
   ]);
@@ -125,8 +171,11 @@ export async function library(user: Person) {
       version: r.version ?? 0,
       contributors: r.author
         ? {
-            creator: r.creator ? name(r.creator) : null,
-            editor: name(r.author),
+            creator: r.creator ? profile(r.creator).name : null,
+            creatorAvatarUrl: r.creator ? profile(r.creator).avatarUrl : null,
+            created: r.created?.toISOString() ?? null,
+            editor: profile(r.author).name,
+            editorAvatarUrl: profile(r.author).avatarUrl,
           }
         : undefined,
       plans: plans.parse(r.plans ?? []),
@@ -142,7 +191,8 @@ export async function library(user: Person) {
       created: r.created.toISOString(),
     });
   return {
-    viewerName: name(user.actor),
+    viewerName: profile(user.actor).name,
+    viewerAvatarUrl: profile(user.actor).avatarUrl,
     items: [...entries.values()].sort((a, b) =>
       b.updated.localeCompare(a.updated),
     ),

@@ -16,7 +16,7 @@ const config: NextConfig = {
             value:
               "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' " +
               (process.env.NODE_ENV === "development" ? "'unsafe-eval'" : "") +
-              "; img-src 'self' blob: data: https://*.amazonaws.com; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+              "; img-src 'self' blob: data: https://*.amazonaws.com https://img.clerk.com; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
           },
         ],
       },

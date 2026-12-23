@@ -285,8 +285,35 @@ nav small {
   margin-top: 7px;
 }
 .credit-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
   overflow-wrap: anywhere;
   margin-top: 2px;
+}
+.credit-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.member-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #f2dfcb;
+  color: #99572e;
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.member-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 time {
   float: right;

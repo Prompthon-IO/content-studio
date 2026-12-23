@@ -10,6 +10,7 @@ import {
 import { when } from "../lib/planning";
 import type { Local } from "../lib/local";
 import { ArticlePreview } from "./article-preview";
+import { MemberAvatar } from "./member-avatar";
 
 type Load = <T>(path: string) => Promise<T>;
 
@@ -23,11 +24,13 @@ export function DraftActivity({
   entry,
   draft,
   viewer,
+  viewerAvatarUrl,
   load,
 }: {
   entry?: Entry;
   draft: Local;
   viewer: string;
+  viewerAvatarUrl?: string | null;
   load: Load;
 }) {
   const [open, setOpen] = useState(false);
@@ -37,18 +40,33 @@ export function DraftActivity({
       <div className="draft-credits">
         {team && (
           <div>
-            <span>
-              团队创建人 <b>{team.creator ?? "暂无记录"}</b>
+            <span className="credit-person">
+              <MemberAvatar
+                name={team.creator}
+                avatarUrl={team.creatorAvatarUrl}
+                label="创建人"
+              />
+              创建{team.created ? " · " + when(team.created) : ""}
             </span>
-            <span>
-              最后修改 <b>{team.editor}</b> · {when(entry.updated)}
+            <span className="credit-person">
+              <MemberAvatar
+                name={team.editor}
+                avatarUrl={team.editorAvatarUrl}
+                label="修改人"
+              />
+              修改 · {when(entry.updated)}
             </span>
           </div>
         )}
         {draft.dirty ? (
           <div className="local-credit">
-            <span>
-              {localLabel(draft)} <b>{viewer}</b>
+            <span className="credit-person">
+              <MemberAvatar
+                name={viewer}
+                avatarUrl={viewerAvatarUrl}
+                label={localLabel(draft)}
+              />
+              {localLabel(draft)}
             </span>
             <span>{when(draft.updated)} · 未同步</span>
           </div>
@@ -154,8 +172,14 @@ function HistoryDialog({
         {error && <p role="alert">{error}</p>}
         {selected ? (
           <>
-            <p>
-              {selected.info.author} 提交 · {when(selected.info.created)}
+            <p className="credit-person">
+              <MemberAvatar
+                name={selected.info.author}
+                avatarUrl={selected.info.avatarUrl}
+                label="提交人"
+                size={30}
+              />
+              提交 · {when(selected.info.created)}
             </p>
             <div className="bar">
               {selected.data.localizations.map((part, i) => (
@@ -193,8 +217,14 @@ function HistoryDialog({
                 onClick={() => view(v)}
               >
                 <span className="version-number">v{v.version}</span>
+                <MemberAvatar
+                  name={v.author}
+                  avatarUrl={v.avatarUrl}
+                  label={v.version === 1 ? "创建人" : "提交人"}
+                  size={30}
+                />
                 <span className="version-person">
-                  <b>{v.author}</b> {v.version === 1 ? "创建团队草稿" : "提交"}
+                  {v.version === 1 ? "创建团队草稿" : "提交"}
                   <time dateTime={v.created}>{when(v.created)}</time>
                 </span>
                 {!index && <span className="chip">最新</span>}

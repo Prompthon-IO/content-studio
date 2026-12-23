@@ -123,6 +123,7 @@ export type Article = z.infer<typeof article>;
 export type VersionInfo = {
   version: number;
   author: string;
+  avatarUrl?: string | null;
   created: string;
 };
 export type Release = {
@@ -135,7 +136,13 @@ export type Release = {
 export type Entry = {
   source: string;
   title: string;
-  contributors?: { creator: string | null; editor: string };
+  contributors?: {
+    creator: string | null;
+    creatorAvatarUrl?: string | null;
+    created?: string | null;
+    editor: string;
+    editorAvatarUrl?: string | null;
+  };
   version: number;
   live: string | null;
   latest: string | null;

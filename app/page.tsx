@@ -11,6 +11,7 @@ import {
 } from "../lib/channels";
 import { ArticlePreview } from "./article-preview";
 import { DraftActivity, localLabel } from "./draft-activity";
+import { MemberAvatar } from "./member-avatar";
 import {
   BookOpen,
   Plus,
@@ -52,6 +53,7 @@ type Library = {
   items: Entry[];
   user: Person;
   viewerName: string;
+  viewerAvatarUrl?: string | null;
   profiles: Profiles;
   release: boolean;
 };
@@ -427,8 +429,14 @@ export default function Studio() {
           className="team-name"
           title={library.viewerName + " · " + library.user.name}
         >
-          {library.viewerName} · {library.user.name}
+          {library.user.name}
         </small>
+        <MemberAvatar
+          name={library.viewerName}
+          avatarUrl={library.viewerAvatarUrl}
+          label="当前登录账号"
+          size={32}
+        />
         <button
           aria-label="退出登录"
           disabled={busy}
@@ -598,15 +606,41 @@ export default function Studio() {
                 </small>
                 {t.contributors && (
                   <small className="credit-line">
-                    {t.contributors.creator && t.contributors.creator + " 创建"}
-                    {t.contributors.creator && t.version > 1 && " · "}
-                    {(t.version > 1 || !t.contributors.creator) &&
-                      t.contributors.editor + " 修改"}
+                    {t.contributors.creator && (
+                      <span className="credit-person">
+                        <MemberAvatar
+                          name={t.contributors.creator}
+                          avatarUrl={t.contributors.creatorAvatarUrl}
+                          label="创建人"
+                          size={20}
+                        />
+                        创建
+                      </span>
+                    )}
+                    {(t.version > 1 || !t.contributors.creator) && (
+                      <span className="credit-person">
+                        <MemberAvatar
+                          name={t.contributors.editor}
+                          avatarUrl={t.contributors.editorAvatarUrl}
+                          label="修改人"
+                          size={20}
+                        />
+                        修改
+                      </span>
+                    )}
                   </small>
                 )}
                 {copies[t.source]?.dirty && (
                   <small className="credit-line">
-                    {localLabel(copies[t.source])} · {library.viewerName}
+                    <span className="credit-person">
+                      <MemberAvatar
+                        name={library.viewerName}
+                        avatarUrl={library.viewerAvatarUrl}
+                        label={localLabel(copies[t.source])}
+                        size={20}
+                      />
+                      {localLabel(copies[t.source])}
+                    </span>
                   </small>
                 )}
                 {!!pending(t).length && (
@@ -735,6 +769,7 @@ export default function Studio() {
                   entry={current}
                   draft={row}
                   viewer={library.viewerName}
+                  viewerAvatarUrl={library.viewerAvatarUrl}
                   load={call}
                 />
                 <div className="bar tabs">

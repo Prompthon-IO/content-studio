@@ -75,6 +75,7 @@ test(
       "成员 " + actor.slice(0, 8),
     );
     await db.query(`
+      CREATE TABLE community_actor_profiles(actor_id uuid PRIMARY KEY, avatar_url text);
       CREATE FUNCTION community_team_actor_display_name(t uuid, a uuid)
       RETURNS text LANGUAGE sql STABLE AS $$
         SELECT CASE WHEN t = '${team}' THEN
@@ -82,6 +83,15 @@ test(
         END
       $$;
     `);
+    await db.query(
+      "INSERT INTO community_actor_profiles VALUES($1,$2),($3,$4)",
+      [
+        actor,
+        "https://img.clerk.com/demo-avatar",
+        owner,
+        "https://untrusted.invalid/avatar",
+      ],
+    );
     a.notes = "Test note";
     a.plans = [{ channel: "X", id: randomUUID(), note: "Private", at: null }];
     await assert.rejects(sync(user, a, 0, null), { status: 409 });
@@ -90,7 +100,11 @@ test(
     const catalog = await library(user);
     const entry = catalog.items[0];
     assert.equal(catalog.viewerName, "周宁");
-    assert.deepEqual(entry.contributors, { creator: "周宁", editor: "林杉" });
+    assert.equal(catalog.viewerAvatarUrl, "https://img.clerk.com/demo-avatar");
+    assert.equal(entry.contributors?.creator, "周宁");
+    assert.equal(entry.contributors?.editor, "林杉");
+    assert.equal(entry.contributors?.creatorAvatarUrl, catalog.viewerAvatarUrl);
+    assert.equal(entry.contributors?.editorAvatarUrl, null);
     const versions = await versionHistory(user, source);
     assert.deepEqual(
       versions.map((v) => [v.version, v.author]),
@@ -100,8 +114,12 @@ test(
       ],
     );
     assert.equal(versions[0].created, entry.updated);
+    assert.equal(versions[1].created, entry.contributors?.created);
+    assert.equal(versions[1].avatarUrl, catalog.viewerAvatarUrl);
+    assert.equal(versions[0].avatarUrl, null);
     assert.deepEqual(Object.keys(versions[0]).sort(), [
       "author",
+      "avatarUrl",
       "created",
       "version",
     ]);

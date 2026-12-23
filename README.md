@@ -58,7 +58,7 @@ npm run dev -- --port 3213
 | STUDIO_BLOG_TOKEN                       | 官网 Blog 接口专用凭据，仅供服务端发布                                                                                                                              |
 | STUDIO_BUCKET / STUDIO_REGION           | 既有 Blog S3 桶与区域，AWS 凭据链只授予 media/community-profile/blog/editorial/ 前缀的必要写权限                                                                    |
 
-显示团队昵称时，`STUDIO_BLOG_READER_URL` 所用角色需可调用 Community 的 `public.community_team_actor_display_name(uuid, uuid)` 并读取该函数所需的资料字段。名称查询只使用当前登录人和当前团队版本中的账号，沿用现有成员权限。
+显示团队昵称和头像时，`STUDIO_BLOG_READER_URL` 所用角色需可调用 Community 的 `public.community_team_actor_display_name(uuid, uuid)` 并读取该函数所需的资料字段，以及 `community_actor_profiles.actor_id` 和 `avatar_url`。头像使用 Community 已保存的 Clerk 图片地址，缺少头像时显示姓名首字。资料查询仅使用当前登录人和当前团队版本中的账号，沿用现有成员权限。
 
 登录 Cookie 使用 HttpOnly、SameSite=Lax，HTTPS 下使用 Secure 与 __Host- 前缀。有效期一小时。不要在公开仓库、客户端变量、外部贡献者的预览环境或不受信任的构建中配置生产凭据。部署前确认团队、套餐用途及环境隔离，保持发布开关关闭，先验证真实登录与成员撤销。
 
